@@ -1,15 +1,12 @@
 name: Build Banane EXE
 
+# Nowa wersja: podbij VERSION w banane.py (np. "2.0") i wypchnij na main
+# albo wypchnij tag v2.0. Workflow opublikuje Release o tym tagu, a stara
+# Banane sama pokaze "Dostepna aktualizacja" i pozwoli ja pobrac.
 on:
   push:
     branches: [main]
-    paths:
-      - "banane.py"
-      - "banane_setup.py"
-      - "logo-banane.png"
-      - "icon.png"
-      - "banane.ico"
-      - ".github/workflows/build-exe.yml"
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
@@ -38,6 +35,21 @@ jobs:
       - name: Test logic
         run: python test_banane.py
 
+      - name: Determine version
+        id: version
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -like "refs/tags/v*") {
+            $version = $env:GITHUB_REF -replace "refs/tags/v", ""
+          } else {
+            $line = Select-String -Path banane.py -Pattern '^VERSION = "(.+)"' |
+              Select-Object -First 1
+            $version = $line.Matches[0].Groups[1].Value
+          }
+          Write-Host "Banane version: $version"
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "tag=v$version" >> $env:GITHUB_OUTPUT
+
       - name: Build Banane.exe
         run: >
           pyinstaller --onefile --windowed --name Banane
@@ -60,10 +72,18 @@ jobs:
           if (-not (Test-Path dist/Banane.exe)) { throw "Brak Banane.exe" }
           if (-not (Test-Path dist/Banane-Setup.exe)) { throw "Brak Banane-Setup.exe" }
 
-      - name: Publish to Releases v1.0
+      - name: Publish to Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: Banane ${{ steps.version.outputs.tag }}
+          body: |
+            Przeglądarka Banane ${{ steps.version.outputs.tag }} 🍌
+
+            - **Banane-Setup.exe** — instalator (polecany, dodaje skrót na pulpit)
+            - **Banane.exe** — sama przeglądarka
+
+            Stara Banane sama pokaże „Dostępna aktualizacja” i pozwoli ją pobrać.
           fail_on_unmatched_files: true
           files: |
             dist/Banane.exe
