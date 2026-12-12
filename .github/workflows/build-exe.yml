@@ -63,6 +63,8 @@ jobs:
         run: >
           pyinstaller --onefile --windowed --name Banane-Setup
           --icon banane.ico
+          --add-data "logo-banane.png;."
+          --add-data "icon.png;."
           banane_setup.py
 
       - name: Check files
