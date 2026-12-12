@@ -1,0 +1,75 @@
+name: Build Banane APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "android/**"
+      - ".github/workflows/build-apk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-android:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Set up Java 17
+        id: setup-java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install buildozer dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git zip unzip build-essential \
+            autoconf libtool pkg-config zlib1g-dev libncurses5-dev \
+            libncursesw5-dev libtinfo5 cmake libffi-dev libssl-dev
+          pip install "pip==24.3.1"
+          pip install "buildozer==1.5.0" "cython==3.0.11" "setuptools==69.5.1" "wheel==0.45.1"
+      - name: Cache buildozer
+        uses: actions/cache@v4
+        with:
+          path: ~/.buildozer
+          key: buildozer-banane-v3-${{ hashFiles('android/buildozer.spec') }}
+      - name: Build APK
+        working-directory: android
+        env:
+          P4A_PYTHON_VERSION: "3.11"
+          PYTHON: python3.11
+          JAVA_HOME: ${{ steps.setup-java.outputs.path }}
+        run: |
+          unset ANDROID_HOME ANDROID_SDK_ROOT ANDROID_NDK_HOME
+          java -version
+          python3.11 --version
+          buildozer android debug
+      - name: Rename APK
+        run: |
+          set -e
+          ls -lh android/bin/
+          mkdir -p dist-apk
+          cp android/bin/*.apk dist-apk/Banane.apk
+          ls -lh dist-apk
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Banane-Android
+          path: dist-apk/Banane.apk
+          if-no-files-found: error
+      - name: Publish to release v1.0
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0
+          fail_on_unmatched_files: true
+          files: dist-apk/Banane.apk
