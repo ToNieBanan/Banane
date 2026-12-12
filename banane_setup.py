@@ -19,7 +19,8 @@ try:
 except Exception:  # pragma: no cover
     tk = None
 
-RELEASE_BASE = "https://github.com/ToNieBanan/Banane/releases/download/v1.0"
+# Zawsze najnowsza wersja z GitHub Releases (v1.0, v2.0, ...)
+RELEASE_BASE = "https://github.com/ToNieBanan/Banane/releases/latest/download"
 EXE_NAME = "Banane.exe"
 EXE_URL = RELEASE_BASE + "/" + EXE_NAME
 

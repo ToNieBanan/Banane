@@ -34,6 +34,10 @@ W zakładce **Releases** znajdziesz:
   wyszukiwarki (Google / Bing / DuckDuckGo), motyw jasny/ciemny,
   import zakładek z Chrome / Edge.
 - **Motyw jasny i ciemny** 🌙
+- **Aktualizacje** ⬇ — Banane sama sprawdza na GitHubie, czy jest
+  nowsza wersja. Jak się pojawi (np. v2.0), u góry wyskoczy pasek
+  **„Dostępna aktualizacja”** z przyciskiem **Pobierz i zainstaluj**.
+  Można też sprawdzić ręcznie: menu ☰ → **Sprawdź aktualizacje**.
 
 ## Dla programistów
 
@@ -42,7 +46,19 @@ W zakładce **Releases** znajdziesz:
 - `make_logo.py` — generuje logo i ikonę z grafiki banana
 - `test_banane.py` — testy logiki
 - `.github/workflows/build-exe.yml` — GitHub Actions buduje
-  `Banane.exe` i `Banane-Setup.exe` na Windows i publikuje do Releases v1.0
+  `Banane.exe` i `Banane-Setup.exe` na Windows i publikuje do Releases
+  pod tagiem wersji z `banane.py` (np. `v2.0`)
+
+## Jak wydać nową wersję (np. v2.0)
+
+1. W `banane.py` zmień `VERSION = "1.0.0"` na `VERSION = "2.0"`.
+2. Wypchnij zmiany na `main` (albo wypchnij tag `v2.0`).
+3. GitHub Actions zbuduje `Banane.exe` i `Banane-Setup.exe`
+   i opublikuje Release **Banane v2.0**.
+4. Stara Banane przy następnym uruchomieniu sama pokaże pasek
+   „Dostępna aktualizacja: Banane v2.0” i pozwoli ją pobrać
+   i zainstalować. Instalator zawsze pobiera najnowszą wersję
+   (`releases/latest/download/Banane.exe`).
 
 Uruchomienie ze źródeł:
 

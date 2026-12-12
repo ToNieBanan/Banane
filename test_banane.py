@@ -49,4 +49,41 @@ check("url instalatora", banane_setup.EXE_URL.endswith("/Banane.exe"))
 check("folder domyslny", banane_setup.default_folder().endswith("Banane"))
 check("warunki maja akceptacje", "Akceptuję" in banane_setup.TERMS)
 
+# aktualizacje: porownanie wersji
+check("parse v2.0", banane.parse_version("v2.0") == (2, 0))
+check("parse Banane v2.0.1", banane.parse_version("Banane v2.0.1") == (2, 0, 1))
+check("parse pusta", banane.parse_version("") == ())
+check("2.0 nowsza niz 1.0.0", banane.is_newer_version("v2.0", "1.0.0"))
+check("1.0 rowna 1.0.0", not banane.is_newer_version("v1.0", "1.0.0"))
+check("1.0.1 nowsza niz 1.0", banane.is_newer_version("1.0.1", "1.0"))
+check("0.9 starsza niz 1.0", not banane.is_newer_version("v0.9", "1.0"))
+check("10.0 nowsza niz 2.0", banane.is_newer_version("v10.0", "2.0"))
+check("brak wersji to nie aktualizacja", not banane.is_newer_version("", "1.0"))
+
+# aktualizacje: wybor pliku z Releases
+assets = [
+    {"name": "Banane.exe", "browser_download_url": "https://x/Banane.exe", "size": 10},
+    {"name": "Banane-Setup.exe", "browser_download_url": "https://x/Banane-Setup.exe", "size": 5},
+]
+check("instalator ma pierwszenstwo",
+      banane.pick_update_asset(assets)["name"] == "Banane-Setup.exe")
+check("Bananev2.0.exe tez dziala",
+      banane.pick_update_asset(
+          [{"name": "Bananev2.0.exe", "browser_download_url": "https://x/b.exe"}]
+      )["name"] == "Bananev2.0.exe")
+check("brak assetow", banane.pick_update_asset([]) is None)
+
+# aktualizacje: parsowanie odpowiedzi GitHub API
+rel = banane.parse_release({
+    "tag_name": "v2.0", "name": "Banane v2.0",
+    "html_url": "https://github.com/ToNieBanan/Banane/releases/tag/v2.0",
+    "assets": assets})
+check("release wersja", rel["version"] == "2.0")
+check("release link instalatora", rel["download_url"].endswith("Banane-Setup.exe"))
+check("release bez tagu", banane.parse_release({"tag_name": ""}) is None)
+check("api najnowszego wydania", banane.UPDATE_API_URL.endswith(
+    "/repos/ToNieBanan/Banane/releases/latest"))
+check("instalator pobiera najnowsza wersje",
+      "/releases/latest/download/" in banane_setup.EXE_URL)
+
 print("WSZYSTKIE TESTY OK")

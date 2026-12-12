@@ -19,13 +19,20 @@ import json
 import os
 import random
 import re
+import subprocess
 import sys
+import tempfile
 import threading
 import urllib.parse
 import urllib.request
 
 APP_NAME = "Banane"
 VERSION = "1.0.0"
+
+# Aktualizacje: najnowsze wydanie z GitHub Releases repozytorium Banane.
+GITHUB_REPO = "ToNieBanan/Banane"
+UPDATE_API_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+RELEASES_URL = f"https://github.com/{GITHUB_REPO}/releases"
 
 ENGINES = {
     "google": {
@@ -64,6 +71,7 @@ DEFAULT_SETTINGS = {
     "history": [],
     "ai_api_key": "",
     "ai_model": "gpt-4o-mini",
+    "skipped_update_version": "",
 }
 
 
@@ -130,6 +138,100 @@ def normalize_input(text, engine="google", kind="search"):
 def search_url(query, engine="google", kind="search"):
     eng = ENGINES.get(engine, ENGINES["google"])
     return eng[kind].format(q=urllib.parse.quote_plus(query))
+
+
+# ------------------------------------------------------------- aktualizacje
+
+def parse_version(text):
+    """'v2.0' / 'Banane v2.0.1' / '2.0' -> (2, 0, 1). Brak liczb -> ()."""
+    match = re.search(r"(\d+(?:\.\d+)*)", str(text or ""))
+    if not match:
+        return ()
+    return tuple(int(part) for part in match.group(1).split("."))
+
+
+def is_newer_version(latest, current=VERSION):
+    """Czy wersja latest jest nowsza od current (2.0 > 1.0.0, 1.0 == 1.0.0)."""
+    new, old = parse_version(latest), parse_version(current)
+    if not new:
+        return False
+    size = max(len(new), len(old))
+    new += (0,) * (size - len(new))
+    old += (0,) * (size - len(old))
+    return new > old
+
+
+def pick_update_asset(assets):
+    """Wybiera plik do pobrania: najpierw instalator, potem sama przegladarka.
+
+    Obsluguje nazwy Banane-Setup.exe, Banane.exe i Bananev2.0.exe."""
+    assets = [a for a in (assets or []) if a.get("browser_download_url")]
+    for pattern in (r"setup.*\.exe$", r"^banane.*\.exe$", r"\.exe$"):
+        for asset in assets:
+            if re.search(pattern, asset.get("name", ""), re.I):
+                return asset
+    return None
+
+
+def parse_release(data):
+    """Odpowiedz GitHub API -> slownik aktualizacji albo None."""
+    if not isinstance(data, dict):
+        return None
+    tag = data.get("tag_name") or data.get("name") or ""
+    version = ".".join(str(p) for p in parse_version(tag))
+    if not version:
+        return None
+    asset = pick_update_asset(data.get("assets"))
+    return {
+        "version": version,
+        "tag": tag,
+        "name": data.get("name") or f"Banane v{version}",
+        "notes": (data.get("body") or "").strip(),
+        "page_url": data.get("html_url") or RELEASES_URL,
+        "asset_name": asset.get("name") if asset else "",
+        "download_url": asset.get("browser_download_url") if asset else "",
+        "size": asset.get("size") or 0 if asset else 0,
+    }
+
+
+def check_for_update(current=VERSION, timeout=10):
+    """Sprawdza najnowsze wydanie na GitHubie.
+
+    Zwraca (aktualizacja_lub_None, blad_lub_None). Aktualizacja jest tylko
+    wtedy, gdy wydanie jest nowsze od biezacej wersji. Brak internetu nie
+    jest bledem krytycznym - zwracamy komunikat po polsku."""
+    req = urllib.request.Request(UPDATE_API_URL, headers={
+        "Accept": "application/vnd.github+json",
+        "User-Agent": f"Banane/{VERSION}"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.load(resp)
+    except Exception:
+        return None, ("Nie udało się sprawdzić aktualizacji. "
+                      "Sprawdź połączenie z internetem i spróbuj ponownie.")
+    release = parse_release(data)
+    if release and is_newer_version(release["version"], current):
+        return release, None
+    return None, None
+
+
+def download_update(url, dest, progress=None, timeout=30):
+    """Pobiera plik aktualizacji; progress(pobrane_bajty, calosc_bajty)."""
+    req = urllib.request.Request(url, headers={
+        "User-Agent": f"Banane/{VERSION}"})
+    done = 0
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        total = int(resp.headers.get("Content-Length") or 0)
+        with open(dest, "wb") as f:
+            while True:
+                chunk = resp.read(1024 * 256)
+                if not chunk:
+                    break
+                f.write(chunk)
+                done += len(chunk)
+                if progress:
+                    progress(done, total)
+    return dest
 
 
 # ---------------------------------------------------------------- Bananek AI
@@ -322,7 +424,7 @@ def bananek_answer(question, settings):
 # ---------------------------------------------------------------------- GUI
 
 try:
-    from PySide6.QtCore import Qt, QUrl, QThread, Signal, QSize
+    from PySide6.QtCore import Qt, QUrl, QThread, Signal, QSize, QTimer
     from PySide6.QtGui import QAction, QIcon, QPixmap, QKeySequence, QShortcut
     from PySide6.QtWidgets import (
         QApplication, QMainWindow, QWidget, QTabWidget, QVBoxLayout, QHBoxLayout,
@@ -349,6 +451,34 @@ if HAS_QT:
 
         def run(self):
             self.done.emit(bananek_answer(self.question, self.settings))
+
+    class UpdateCheckThread(QThread):
+        """Sprawdza aktualizacje w tle, zeby nie blokowac przegladarki."""
+        done = Signal(object, object)   # aktualizacja lub None, blad lub None
+
+        def run(self):
+            update, error = check_for_update()
+            self.done.emit(update, error)
+
+    class UpdateDownloadThread(QThread):
+        progress = Signal(int, int)     # pobrane, calosc (bajty)
+        done = Signal(str)              # sciezka pobranego pliku
+        failed = Signal(str)
+
+        def __init__(self, url, dest):
+            super().__init__()
+            self.url = url
+            self.dest = dest
+
+        def run(self):
+            try:
+                download_update(self.url, self.dest,
+                                progress=lambda d, t: self.progress.emit(d, t))
+                self.done.emit(self.dest)
+            except Exception:
+                self.failed.emit(
+                    "Nie udało się pobrać aktualizacji. "
+                    "Sprawdź połączenie z internetem i spróbuj ponownie.")
 
     class StartPage(QWidget):
         """Strona startowa jak Google: logo Banane + wyszukiwarka."""
@@ -751,6 +881,39 @@ if HAS_QT:
             nav.addWidget(self.menu_btn)
             layout.addLayout(nav)
 
+            # Pasek "Dostepna aktualizacja" (pokazuje sie po sprawdzeniu GitHuba)
+            self.update_bar = QWidget()
+            self.update_bar.setStyleSheet(
+                "QWidget{background:#fff3cd;border-bottom:1px solid #f5b301;}")
+            urow = QHBoxLayout(self.update_bar)
+            urow.setContentsMargins(14, 7, 14, 7)
+            self.update_label = QLabel("")
+            self.update_label.setStyleSheet(
+                "color:#7a5b00;font-weight:bold;background:transparent;")
+            urow.addWidget(self.update_label)
+            self.update_progress = QProgressBar()
+            self.update_progress.setFixedWidth(180)
+            self.update_progress.setVisible(False)
+            urow.addWidget(self.update_progress)
+            urow.addStretch(1)
+            self.update_btn = QPushButton("⬇ Pobierz i zainstaluj")
+            self.update_btn.setStyleSheet(
+                "QPushButton{background:#f5b301;border:none;border-radius:14px;"
+                "padding:6px 16px;font-weight:bold;color:#202124;}")
+            self.update_btn.clicked.connect(self.download_and_install_update)
+            urow.addWidget(self.update_btn)
+            self.update_later_btn = QPushButton("Później")
+            self.update_later_btn.setStyleSheet(
+                "QPushButton{background:transparent;border:none;"
+                "padding:6px 10px;color:#7a5b00;}")
+            self.update_later_btn.clicked.connect(self.dismiss_update)
+            urow.addWidget(self.update_later_btn)
+            self.update_bar.setVisible(False)
+            layout.addWidget(self.update_bar)
+            self.pending_update = None
+            self.update_check_thread = None
+            self.update_download_thread = None
+
             self.bookmarks_bar = QHBoxLayout()
             self.bookmarks_bar.setContentsMargins(10, 2, 10, 4)
             layout.addLayout(self.bookmarks_bar)
@@ -796,6 +959,115 @@ if HAS_QT:
                 save_settings(self.settings)
                 self.apply_theme()
                 self.refresh_bookmarks()
+            # Ciche sprawdzenie aktualizacji kilka sekund po starcie
+            QTimer.singleShot(3000, lambda: self.check_updates(manual=False))
+
+        # ------------------------------------------------------ aktualizacje
+        def check_updates(self, manual=True):
+            if self.update_check_thread and self.update_check_thread.isRunning():
+                return
+            if manual:
+                self.update_label.setText("Sprawdzam aktualizacje… 🍌")
+                self.update_btn.setVisible(False)
+                self.update_later_btn.setVisible(False)
+                self.update_bar.setVisible(True)
+            self.update_check_thread = UpdateCheckThread()
+            self.update_check_thread.done.connect(
+                lambda upd, err: self.on_update_checked(upd, err, manual))
+            self.update_check_thread.start()
+
+        def on_update_checked(self, update, error, manual):
+            if update and (manual or update["version"] !=
+                           self.settings.get("skipped_update_version")):
+                self.pending_update = update
+                self.update_label.setText(
+                    f"🍌 Dostępna aktualizacja: Banane v{update['version']} "
+                    f"(masz v{VERSION})")
+                self.update_btn.setVisible(True)
+                self.update_later_btn.setVisible(True)
+                self.update_progress.setVisible(False)
+                self.update_bar.setVisible(True)
+            elif manual:
+                self.update_bar.setVisible(False)
+                QMessageBox.information(
+                    self, "Aktualizacje Banane",
+                    error or f"Masz najnowszą wersję Banane v{VERSION} 🍌")
+            # przy cichym sprawdzeniu brak internetu niczym nie przeszkadza
+
+        def dismiss_update(self):
+            if self.pending_update:
+                self.settings["skipped_update_version"] = \
+                    self.pending_update["version"]
+                save_settings(self.settings)
+            self.update_bar.setVisible(False)
+
+        def download_and_install_update(self):
+            update = self.pending_update
+            if not update:
+                return
+            if not update["download_url"]:
+                self.new_tab(update["page_url"])
+                return
+            name = update["asset_name"] or "Banane-Setup.exe"
+            dest = os.path.join(tempfile.gettempdir(), name)
+            self.update_btn.setEnabled(False)
+            self.update_later_btn.setEnabled(False)
+            self.update_progress.setVisible(True)
+            self.update_progress.setValue(0)
+            self.update_label.setText(
+                f"Pobieram Banane v{update['version']}… 🍌")
+            self.update_download_thread = UpdateDownloadThread(
+                update["download_url"], dest)
+            self.update_download_thread.progress.connect(
+                self.on_update_progress)
+            self.update_download_thread.done.connect(
+                self.on_update_downloaded)
+            self.update_download_thread.failed.connect(
+                self.on_update_failed)
+            self.update_download_thread.start()
+
+        def on_update_progress(self, done, total):
+            if total:
+                self.update_progress.setMaximum(100)
+                self.update_progress.setValue(int(done * 100 / total))
+                self.update_label.setText(
+                    f"Pobieram aktualizację… {done // 1048576} / "
+                    f"{total // 1048576} MB 🍌")
+            else:
+                self.update_progress.setMaximum(0)  # nieznany rozmiar
+
+        def on_update_downloaded(self, path):
+            self.update_progress.setMaximum(100)
+            self.update_progress.setValue(100)
+            answer = QMessageBox.question(
+                self, "Aktualizacja Banane",
+                "Aktualizacja pobrana 🍌\n"
+                "Uruchomić instalator teraz? Banane zostanie zamknięta, "
+                "żeby instalator mógł podmienić pliki.")
+            if answer != QMessageBox.Yes:
+                self.update_label.setText(
+                    f"Instalator pobrany: {path}")
+                self.update_btn.setEnabled(True)
+                self.update_later_btn.setEnabled(True)
+                return
+            try:
+                if sys.platform.startswith("win"):
+                    os.startfile(path)  # noqa: S606 - instalator z GitHuba
+                else:
+                    subprocess.Popen([path])
+            except Exception:
+                QMessageBox.warning(
+                    self, "Aktualizacja Banane",
+                    f"Nie udało się uruchomić instalatora.\n"
+                    f"Znajdziesz go tutaj:\n{path}")
+                return
+            QApplication.quit()
+
+        def on_update_failed(self, message):
+            self.update_progress.setVisible(False)
+            self.update_btn.setEnabled(True)
+            self.update_later_btn.setEnabled(True)
+            self.update_label.setText("🍌 " + message)
 
         def _nav_btn(self, text, tip):
             btn = QToolButton()
@@ -906,6 +1178,8 @@ if HAS_QT:
             theme_act.setChecked(self.settings["theme"] == "dark")
             theme_act.triggered.connect(self.toggle_theme)
             menu.addAction("Pierwsze kroki…", self.run_wizard)
+            menu.addAction("⬇ Sprawdź aktualizacje",
+                           lambda: self.check_updates(manual=True))
             menu.addSeparator()
             menu.addAction(f"O programie Banane {VERSION}",
                            lambda: QMessageBox.information(
